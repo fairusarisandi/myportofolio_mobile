@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 import 'package:myportofolio_mobile/config.dart';
+import 'package:myportofolio_mobile/models/experience.dart';
 import 'package:myportofolio_mobile/models/project.dart';
 
 /// Exception thrown when an API request returns a non-2xx status code.
@@ -17,46 +18,71 @@ class ApiException implements Exception {
 
 /// HTTP client for the MyPortfolio Django REST Framework backend.
 class ApiClient {
-  ApiClient({http.Client? client, this.baseUrl = apiBaseUrl})
-    : _client = client ?? http.Client();
+  ApiClient({http.Client? client, String? baseUrl})
+    : baseUrl = baseUrl ?? apiBaseUrl,
+      _client = client ?? http.Client();
 
   final http.Client _client;
   final String baseUrl;
 
   Uri _uri(String path) => Uri.parse('$baseUrl$path');
 
-  Future<List<Project>> getProjects() async {
+  Future<List<Project>> getProjects() =>
+      _getList('/api/v1/projects/', Project.fromJson);
+
+  Future<List<Experience>> getExperiences() =>
+      _getList('/api/v1/experiences/', Experience.fromJson);
+
+  Future<List<T>> _getList<T>(
+    String path,
+    T Function(Map<String, dynamic>) fromJson,
+  ) async {
     final response = await _client.get(
-      _uri('/api/v1/projects/'),
+      _uri(path),
       headers: const {'Accept': 'application/json'},
     );
     _ensureSuccess(response);
 
     final decoded = jsonDecode(response.body) as List<dynamic>;
     return decoded
-        .map((item) => Project.fromJson(item as Map<String, dynamic>))
+        .map((item) => fromJson(item as Map<String, dynamic>))
         .toList();
   }
 
-  Future<Project> createProject(
-    Project project, {
+  Future<Project> createProject(Project project, {required String token}) =>
+      _create('/api/v1/projects/', project.toJson(), token, Project.fromJson);
+
+  Future<Experience> createExperience(
+    Experience experience, {
     required String token,
-  }) async {
+  }) => _create(
+    '/api/v1/experiences/',
+    experience.toJson(),
+    token,
+    Experience.fromJson,
+  );
+
+  Future<T> _create<T>(
+    String path,
+    Map<String, dynamic> data,
+    String token,
+    T Function(Map<String, dynamic>) fromJson,
+  ) async {
     final response = await _client.post(
-      _uri('/api/v1/projects/'),
+      _uri(path),
       headers: {
         'Accept': 'application/json',
         'Content-Type': 'application/json; charset=UTF-8',
         'Authorization': 'Token $token',
       },
-      body: jsonEncode(project.toJson()),
+      body: jsonEncode(data),
     );
     if (response.statusCode != 201) {
       throw ApiException(response.statusCode, response.body);
     }
 
     final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-    return Project.fromJson(decoded);
+    return fromJson(decoded);
   }
 
   Future<String> obtainToken(String username, String password) async {

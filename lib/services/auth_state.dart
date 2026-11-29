@@ -24,6 +24,12 @@ class AuthState extends ChangeNotifier {
     await (_logoutRequest ??= _logout(current));
   }
 
+  void clearSession(String token) {
+    if (_token != token) return;
+    _token = null;
+    notifyListeners();
+  }
+
   Future<void> _logout(String token) async {
     try {
       await _apiClient.logout(token: token);
@@ -33,8 +39,7 @@ class AuthState extends ChangeNotifier {
       // The local session can end even if the server is unreachable.
     } finally {
       _logoutRequest = null;
-      _token = null;
-      notifyListeners();
+      clearSession(token);
     }
   }
 }

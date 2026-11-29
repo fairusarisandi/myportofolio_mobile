@@ -1,13 +1,18 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:myportofolio_mobile/screens/experience_form.dart';
+import 'package:myportofolio_mobile/screens/experience_list_screen.dart';
 import 'package:myportofolio_mobile/screens/menu.dart';
 import 'package:myportofolio_mobile/screens/project_form.dart';
+import 'package:myportofolio_mobile/screens/project_list_screen.dart';
 import 'package:myportofolio_mobile/services/auth_state.dart';
 import 'package:myportofolio_mobile/widgets/auth_guard.dart';
 import 'package:provider/provider.dart';
 
 class LeftDrawer extends StatelessWidget {
-  const LeftDrawer({super.key});
+  const LeftDrawer({super.key, this.onAddProject, this.onAddExperience});
+
+  final Future<void> Function()? onAddProject;
+  final Future<void> Function()? onAddExperience;
 
   @override
   Widget build(BuildContext context) {
@@ -49,14 +54,43 @@ class LeftDrawer extends StatelessWidget {
             },
           ),
           ListTile(
+            leading: const Icon(Icons.folder_outlined),
+            title: const Text('Lihat Proyek'),
+            onTap: () {
+              final navigator = Navigator.of(context)..pop();
+              if (onAddProject != null) return;
+              navigator.push<void>(
+                MaterialPageRoute(builder: (_) => const ProjectListScreen()),
+              );
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.work_outline),
+            title: const Text('Experiences'),
+            onTap: () {
+              final navigator = Navigator.of(context)..pop();
+              if (onAddExperience != null) return;
+              navigator.push<void>(
+                MaterialPageRoute(builder: (_) => const ExperienceListScreen()),
+              );
+            },
+          ),
+          ListTile(
             leading: const Icon(Icons.add_circle_outline),
             title: const Text('Add Experience'),
-            onTap: () {
-              Navigator.pushReplacement(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => const ExperienceFormPage(),
-                ),
+            onTap: () async {
+              final navigator = Navigator.of(context)..pop();
+              final addExperience = onAddExperience;
+              if (addExperience != null) {
+                await addExperience();
+                return;
+              }
+              if (!await ExperienceFormPage.open(navigator.context) ||
+                  !navigator.mounted) {
+                return;
+              }
+              await navigator.push<void>(
+                MaterialPageRoute(builder: (_) => const ExperienceListScreen()),
               );
             },
           ),
@@ -64,6 +98,12 @@ class LeftDrawer extends StatelessWidget {
             leading: const Icon(Icons.add_circle_outline),
             title: const Text('Add Project'),
             onTap: () async {
+              final addProject = onAddProject;
+              if (addProject != null) {
+                Navigator.pop(context);
+                await addProject();
+                return;
+              }
               if (!await ensureLoggedIn(context) || !context.mounted) return;
               Navigator.pushReplacement(
                 context,

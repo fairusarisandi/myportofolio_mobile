@@ -1,14 +1,17 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:myportofolio_mobile/main.dart';
+import 'package:myportofolio_mobile/screens/experience_detail_screen.dart';
 import 'package:myportofolio_mobile/screens/experience_form.dart';
+import 'package:myportofolio_mobile/screens/experience_list_screen.dart';
 import 'package:myportofolio_mobile/screens/login_screen.dart';
 import 'package:myportofolio_mobile/screens/menu.dart';
 import 'package:myportofolio_mobile/screens/project_form.dart';
+import 'package:myportofolio_mobile/screens/project_list_screen.dart';
 import 'package:myportofolio_mobile/services/api_client.dart';
 import 'package:myportofolio_mobile/services/auth_state.dart';
 import 'package:provider/provider.dart';
@@ -18,6 +21,7 @@ Finder field(String label) => find.byWidgetPredicate(
 );
 
 Future<void> tapVisible(WidgetTester tester, Finder finder) async {
+  await tester.pumpAndSettle();
   await tester.ensureVisible(finder);
   await tester.pumpAndSettle();
   await tester.tap(finder);
@@ -59,11 +63,40 @@ Future<void> enterProject(WidgetTester tester, {required String url}) async {
 }
 
 void main() {
+  test('API client picks the local backend address for the target', () {
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final configuredUrl = const String.fromEnvironment('API_BASE_URL');
+    final desktopUrl = configuredUrl.isEmpty
+        ? 'http://127.0.0.1:8000'
+        : configuredUrl;
+    final androidUrl = !kIsWeb && configuredUrl.isEmpty
+        ? 'http://10.0.2.2:8000'
+        : desktopUrl;
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final desktopClient = ApiClient();
+    addTearDown(desktopClient.close);
+    expect(desktopClient.baseUrl, desktopUrl);
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    final androidClient = ApiClient();
+    addTearDown(androidClient.close);
+    expect(androidClient.baseUrl, androidUrl);
+  });
+
   testWidgets('Experience card pushes a form and system Back returns home', (
     tester,
   ) async {
-    await tester.pumpWidget(const MyApp());
+    final api = ApiClient(
+      client: MockClient((request) async {
+        expect(request.url.path, '/api/v1/auth/token/');
+        return http.Response('{"token":"test-token"}', 200);
+      }),
+    );
+    addTearDown(api.close);
+    await tester.pumpWidget(appWithApi(api, MyHomePage()));
     await tapVisible(tester, find.text('Tambah Pengalaman'));
+    await login(tester);
     expect(find.byType(ExperienceFormPage), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
@@ -92,11 +125,9 @@ void main() {
       expect(find.text('Home'), findsOneWidget);
       expect(find.widgetWithText(ListTile, 'Login'), findsOneWidget);
       await tapVisible(tester, find.text('Add Experience'));
-      expect(find.byType(ExperienceFormPage), findsOneWidget);
-      await tester.tap(find.byTooltip('Open navigation menu'));
+      expect(find.byType(LoginScreen), findsOneWidget);
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      await tapVisible(tester, find.text('Home'));
-      expect(find.byType(MyHomePage), findsOneWidget);
       expect(find.byType(ExperienceFormPage), findsNothing);
       await tester.tap(find.byTooltip('Open navigation menu'));
       await tester.pumpAndSettle();
@@ -121,6 +152,47 @@ void main() {
       expect(paths, ['/api/v1/auth/token/', '/api/v1/auth/logout/']);
     },
   );
+
+  testWidgets('Drawer opens public projects and the add button reloads it', (
+    tester,
+  ) async {
+    Map<String, dynamic>? created;
+    var getCount = 0;
+    final api = ApiClient(
+      client: MockClient((request) async {
+        if (request.url.path == '/api/v1/auth/token/') {
+          return http.Response('{"token":"test-token"}', 200);
+        }
+        expect(request.url.path, '/api/v1/projects/');
+        if (request.method == 'GET') {
+          expect(request.headers['Authorization'], isNull);
+          getCount++;
+          return http.Response(jsonEncode([?created]), 200);
+        }
+        expect(request.method, 'POST');
+        expect(request.headers['Authorization'], 'Token test-token');
+        created = jsonDecode(request.body) as Map<String, dynamic>;
+        return http.Response(jsonEncode(created), 201);
+      }),
+    );
+    addTearDown(api.close);
+    await tester.pumpWidget(appWithApi(api, MyHomePage()));
+    await tapVisible(tester, find.byTooltip('Open navigation menu'));
+    await tapVisible(tester, find.widgetWithText(ListTile, 'Lihat Proyek'));
+    expect(find.byType(ProjectListScreen), findsOneWidget);
+    expect(find.byType(LoginScreen), findsNothing);
+    expect(find.text('No projects found.'), findsOneWidget);
+
+    await tapVisible(tester, find.byTooltip('Tambah proyek'));
+    await login(tester);
+    await enterProject(tester, url: 'https://example.com/portfolio');
+    await tapVisible(tester, find.text('Save'));
+
+    expect(find.byType(ProjectListScreen), findsOneWidget);
+    expect(find.byType(ProjectFormPage), findsNothing);
+    expect(find.text('Portfolio'), findsOneWidget);
+    expect(getCount, 2);
+  });
 
   testWidgets('Home card signs in and submits a validated project', (
     tester,
@@ -242,9 +314,48 @@ void main() {
   });
 
   testWidgets(
-    'Dates are ordered and valid data appears in a closable summary',
+    'Valid experience is posted and appears in the public list and detail',
     (tester) async {
-      await tester.pumpWidget(const MaterialApp(home: ExperienceFormPage()));
+      const endpoint = '/api/v1/experiences/';
+      Map<String, dynamic>? created;
+      var getCount = 0;
+      final api = ApiClient(
+        client: MockClient((request) async {
+          expect(request.url.path, endpoint);
+          if (request.method == 'GET') {
+            expect(request.headers['Authorization'], isNull);
+            getCount++;
+            return http.Response(jsonEncode([?created]), 200);
+          }
+          expect(request.method, 'POST');
+          expect(request.headers['Authorization'], 'Token test-token');
+          final payload = jsonDecode(request.body) as Map<String, dynamic>;
+          final now = DateTime.now();
+          final date = '${now.year}-${now.month.toString().padLeft(2, '0')}-20';
+          expect(payload, {
+            'title': 'Flutter Developer',
+            'description': 'Membangun aplikasi mobile.',
+            'category': 'internship',
+            'thumbnail': null,
+            'started_at': date,
+            'ended_at': date,
+          });
+          created = {
+            ...payload,
+            'id': 'experience-id',
+            'category_display': 'Internship',
+            'is_ongoing': false,
+          };
+          return http.Response(jsonEncode(created), 201);
+        }),
+      );
+      addTearDown(api.close);
+      await tester.pumpWidget(
+        appWithApi(api, MyHomePage(), initialToken: 'test-token'),
+      );
+      await tapVisible(tester, find.text('Lihat Pengalaman'));
+      expect(find.text('Belum ada pengalaman.'), findsOneWidget);
+      await tapVisible(tester, find.byTooltip('Tambah pengalaman'));
       await tester.enterText(field('Nama Pengalaman'), '  Flutter Developer  ');
       await tester.enterText(
         field('Deskripsi'),
@@ -261,30 +372,42 @@ void main() {
         findsOneWidget,
       );
       expect(find.byType(AlertDialog), findsNothing);
+      expect(created, isNull);
       await pickDay(tester, 'Tanggal Selesai', 20);
       await tapVisible(tester, find.text('Simpan'));
-      expect(find.byType(AlertDialog), findsOneWidget);
-      expect(find.text('Nama Pengalaman: Flutter Developer'), findsOneWidget);
       expect(
-        find.text('Deskripsi: Membangun aplikasi mobile.'),
+        find.text('Pengalaman "Flutter Developer" berhasil ditambahkan.'),
         findsOneWidget,
       );
-      expect(find.text('Kategori: Internship'), findsOneWidget);
-      final now = DateTime.now();
-      final date = '20/${now.month.toString().padLeft(2, '0')}/${now.year}';
-      expect(find.text('Tanggal Mulai: $date'), findsOneWidget);
-      expect(find.text('Tanggal Selesai: $date'), findsOneWidget);
-      await tapVisible(tester, find.text('Tutup'));
-      expect(find.byType(AlertDialog), findsNothing);
-      expect(find.byType(ExperienceFormPage), findsOneWidget);
-      expect(find.text('  Flutter Developer  '), findsOneWidget);
+      expect(getCount, 2);
+      await tapVisible(tester, find.text('Flutter Developer'));
+      expect(find.byType(ExperienceDetailScreen), findsOneWidget);
+      expect(find.text('Membangun aplikasi mobile.'), findsOneWidget);
+      expect(find.text(created!['started_at'] as String), findsNWidgets(2));
     },
   );
 
   testWidgets('Ongoing experience requires start date but not end date', (
     tester,
   ) async {
-    await tester.pumpWidget(const MaterialApp(home: ExperienceFormPage()));
+    final headers = <String?>[];
+    final api = ApiClient(
+      client: MockClient((request) async {
+        if (request.url.path == '/api/v1/auth/token/') {
+          return http.Response('{"token":"new-token"}', 200);
+        }
+        expect(request.url.path, '/api/v1/experiences/');
+        headers.add(request.headers['Authorization']);
+        final payload = jsonDecode(request.body) as Map<String, dynamic>;
+        expect(payload['ended_at'], isNull);
+        return http.Response('{}', headers.length == 1 ? 401 : 500);
+      }),
+    );
+    addTearDown(api.close);
+    await tester.pumpWidget(
+      appWithApi(api, MyHomePage(), initialToken: 'expired-token'),
+    );
+    await tapVisible(tester, find.text('Tambah Pengalaman'));
     await tester.enterText(field('Nama Pengalaman'), 'Flutter Developer');
     await tester.enterText(field('Deskripsi'), 'Membangun aplikasi mobile.');
     // A previously selected end date must not leak into an ongoing experience.
@@ -296,20 +419,49 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
     await pickDay(tester, 'Tanggal Mulai', 20);
     await tapVisible(tester, find.text('Simpan'));
-    expect(find.byType(AlertDialog), findsOneWidget);
-    expect(
-      find.text('Tanggal Selesai: Masih berlangsung (Ongoing)'),
-      findsOneWidget,
-    );
-    await tapVisible(tester, find.text('Tutup'));
+    expect(headers, ['Token expired-token']);
+    await login(tester);
+    expect(find.text('Flutter Developer'), findsOneWidget);
+    expect(field('Tanggal Selesai'), findsNothing);
+    await tapVisible(tester, find.text('Simpan'));
+    expect(headers, ['Token expired-token', 'Token new-token']);
+    expect(find.text('Gagal menyimpan pengalaman (500).'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
     await tapVisible(tester, find.text('Masih berlangsung (Ongoing)'));
     expect(field('Tanggal Selesai'), findsOneWidget);
     await tapVisible(tester, find.text('Simpan'));
     expect(find.text('Tanggal selesai wajib diisi.'), findsOneWidget);
-    expect(find.byType(AlertDialog), findsNothing);
-    await pickDay(tester, 'Tanggal Selesai', 20);
-    await tapVisible(tester, find.text('Simpan'));
-    expect(find.byType(AlertDialog), findsOneWidget);
+  });
+
+  testWidgets('Drawer opens public experiences and retry reloads the list', (
+    tester,
+  ) async {
+    var requests = 0;
+    final api = ApiClient(
+      client: MockClient((request) async {
+        expect(request.url.path, '/api/v1/experiences/');
+        expect(request.method, 'GET');
+        expect(request.headers['Authorization'], isNull);
+        requests++;
+        return requests == 1
+            ? http.Response('{}', 500)
+            : http.Response('[]', 200);
+      }),
+    );
+    addTearDown(api.close);
+    await tester.pumpWidget(appWithApi(api, MyHomePage()));
+    await tapVisible(tester, find.byTooltip('Open navigation menu'));
+    await tapVisible(tester, find.text('Experiences'));
+    expect(find.byType(ExperienceListScreen), findsOneWidget);
+    expect(find.text('Gagal memuat pengalaman.'), findsOneWidget);
+    await tapVisible(tester, find.text('Retry'));
+    expect(find.text('Belum ada pengalaman.'), findsOneWidget);
+    await tester
+        .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+        .onRefresh();
+    await tester.pumpAndSettle();
+    expect(requests, 3);
   });
 
   testWidgets('Form remains scrollable on a narrow screen with keyboard open', (
@@ -320,7 +472,11 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetViewInsets);
-    await tester.pumpWidget(const MyApp());
+    final api = ApiClient();
+    addTearDown(api.close);
+    await tester.pumpWidget(
+      appWithApi(api, MyHomePage(), initialToken: 'test-token'),
+    );
     await tapVisible(tester, find.text('Tambah Pengalaman'));
     await tester.enterText(field('Nama Pengalaman'), 'Developer');
     tester.view.viewInsets = const FakeViewPadding(bottom: 250);

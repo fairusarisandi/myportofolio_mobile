@@ -8,7 +8,19 @@ import 'package:myportofolio_mobile/widgets/left_drawer.dart';
 import 'package:provider/provider.dart';
 
 class ProjectFormPage extends StatefulWidget {
-  const ProjectFormPage({super.key});
+  const ProjectFormPage({super.key}) : _returnToList = false;
+
+  const ProjectFormPage._fromList() : _returnToList = true;
+
+  final bool _returnToList;
+
+  static Future<bool> openFromList(BuildContext context) async {
+    if (!await ensureLoggedIn(context) || !context.mounted) return false;
+    return await Navigator.of(context).push<bool>(
+          MaterialPageRoute(builder: (_) => const ProjectFormPage._fromList()),
+        ) ??
+        false;
+  }
 
   @override
   State<ProjectFormPage> createState() => _ProjectFormPageState();
@@ -48,6 +60,12 @@ class _ProjectFormPageState extends State<ProjectFormPage> {
 
       final created = await api.createProject(newProject, token: token);
       if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (widget._returnToList) {
+        _showMessage('Proyek "${created.title}" berhasil ditambahkan.');
+        Navigator.pop(context, true);
+        return;
+      }
+
       await showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
@@ -108,13 +126,13 @@ class _ProjectFormPageState extends State<ProjectFormPage> {
   @override
   Widget build(BuildContext context) {
     const border = OutlineInputBorder();
-    return Scaffold(
+    final page = Scaffold(
       appBar: AppBar(
         title: const Text('Add Project Form'),
         backgroundColor: Colors.indigo,
         foregroundColor: Colors.white,
       ),
-      drawer: const LeftDrawer(),
+      drawer: widget._returnToList ? null : const LeftDrawer(),
       body: Form(
         key: _formKey,
         child: SingleChildScrollView(
@@ -186,6 +204,10 @@ class _ProjectFormPageState extends State<ProjectFormPage> {
           ),
         ),
       ),
+    );
+    return PopScope(
+      canPop: !widget._returnToList || !_isSubmitting,
+      child: page,
     );
   }
 }
